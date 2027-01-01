@@ -161,7 +161,7 @@
 
   /* ---------- player ---------- */
   const player = $("#player");
-  let pList = [], pIdx = 0;
+  let pList = [], pIdx = 0, pReturn = null;
   function fillPlayer() {
     const it = pList[pIdx], m = $("#p-media");
     m.className = "p-media" + (it.type === "img" ? " img" : "");
@@ -181,6 +181,7 @@
   }
   function openPlayer(items, i) {
     pList = items; pIdx = i;
+    pReturn = document.activeElement;
     player.hidden = false;
     player.scrollTop = 0;
     if (lenis) lenis.stop();
@@ -196,7 +197,18 @@
     gsap.to(player, { opacity: 0, duration: 0.25, onComplete: () => { player.hidden = true; $("#p-media").replaceChildren(); heroVideos(); railVideo(); } });
     document.body.style.overflow = "";
     if (lenis) lenis.start();
+    // Put the keyboard back where it was before the video opened.
+    if (pReturn && pReturn !== document.body) pReturn.focus({ preventScroll: true });
+    pReturn = null;
   }
+  // While a video is open, Tab stays inside it.
+  player.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const stops = $$("button, a[href], video[controls]", player).filter((n) => !n.hidden && n.offsetParent);
+    const first = stops[0], last = stops[stops.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
   $("#p-x").addEventListener("click", closePlayer);
   $("#p-next").addEventListener("click", () => { tap(); pIdx = (pIdx + 1) % pList.length; player.scrollTop = 0; fillPlayer(); });
   player.addEventListener("click", (e) => { if (e.target === player) closePlayer(); });
@@ -257,7 +269,7 @@
     $$(".chip", filtersBox).forEach((c) => { const on = c.dataset.f === f; c.classList.toggle("on", on); c.setAttribute("aria-selected", on); });
     list = f === "sel" ? WORK.filter((w) => w.feat) : f === "all" ? WORK : WORK.filter((w) => w.tags.includes(f));
     cards = list.map((w, i) => {
-      const c = el("div", "card", `<img src="media/v${w.id}.jpg" alt="" draggable="false"><div class="c-top"><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="k label">${w.kind}</span></div><div class="c-bot"><b>${w.title}</b><span class="label">${w.who}</span></div>`);
+      const c = el("div", "card", `<img src="media/v${w.id}.jpg" alt="" loading="lazy" draggable="false"><div class="c-top"><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="k label">${w.kind}</span></div><div class="c-bot"><b>${w.title}</b><span class="label">${w.who}</span></div>`);
       c.dataset.cur = "play";
       return c;
     });
@@ -304,7 +316,9 @@
     }, { passive: false });
     $("#rail-prev").addEventListener("click", () => { tap(); railTo(railActive - 1); });
     $("#rail-next").addEventListener("click", () => { tap(); railTo(railActive + 1); });
-    rail.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") railTo(railActive - 1); if (e.key === "ArrowRight") railTo(railActive + 1); if (e.key === "Enter") openPlayer(list.map(asItem), railActive); });
+    rail.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") railTo(railActive - 1); if (e.key === "ArrowRight") railTo(railActive + 1); 
+      // Without preventDefault the same key press also "clicks" the close button that just took focus.
+      if (e.key === "Enter") { e.preventDefault(); openPlayer(list.map(asItem), railActive); } });
     ScrollTrigger.create({ trigger: rail, start: "top 80%", end: "bottom 20%", onToggle: (st) => { railVisible = st.isActive; railVideo(); } });
     addEventListener("resize", railRender);
   }
@@ -314,7 +328,7 @@
     const ring = $("#ring"), spin = $("#spin"), N = RING.length, slots = [];
     RING.forEach((it, k) => {
       const c = el("div", "rc"), im = el("img");
-      im.src = it.src; im.alt = ""; im.draggable = false; c.append(im);
+      im.loading = "lazy"; im.src = it.src; im.alt = ""; im.draggable = false; c.append(im);
       c.dataset.k = k;
       spin.append(c);
       slots.push({ c, k, tier: 0, base: (360 / N) * k });
@@ -348,6 +362,12 @@
       if (best !== front) { front = best; title(best); }
     });
     let drag = null;
+    const openRing = (k) => { tap(440); openPlayer(RING.map((x) => ({ ...x, who: "", points: [], tags: [] })), k); };
+    ring.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") vel = 150;
+      if (e.key === "ArrowRight") vel = -150;
+      if (e.key === "Enter" && front >= 0) { e.preventDefault(); openRing(front); }
+    });
     ring.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, a: angle, moved: 0, lastX: e.clientX, t: performance.now(), v: 0 }; ring.classList.add("grab"); });
     addEventListener("pointermove", (e) => {
       if (!drag) return;
@@ -361,7 +381,7 @@
       const d = drag; drag = null; ring.classList.remove("grab");
       if (d.moved < 7) {
         const c = e.target.closest?.(".rc");
-        if (c) { tap(440); openPlayer(RING.map((x) => ({ ...x, who: "", points: [], tags: [] })), Number(c.dataset.k)); }
+        if (c) openRing(Number(c.dataset.k));
         return;
       }
       vel = clamp(d.v, -260, 260);
@@ -477,7 +497,7 @@
     gsap.fromTo(menu, { opacity: 0 }, { opacity: 1, duration: 0.3 });
     gsap.fromTo($$("a", menu), { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, ease: "power3.out", stagger: 0.05 });
   });
-  addEventListener("keydown", (e) => { if (e.key === "Escape") { closePlayer(); closeMenu(); look.hidden = true; } });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { closePlayer(); closeMenu(); look.hidden = true; lookBtn.setAttribute("aria-expanded", "false"); } });
 
   /* ---------- cursor + magnetic buttons ---------- */
   if (fine && !reduce) {
