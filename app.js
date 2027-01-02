@@ -161,7 +161,7 @@
 
   /* ---------- player ---------- */
   const player = $("#player");
-  let pList = [], pIdx = 0;
+  let pList = [], pIdx = 0, pReturn = null;
   function fillPlayer() {
     const it = pList[pIdx], m = $("#p-media");
     m.className = "p-media" + (it.type === "img" ? " img" : "");
@@ -181,6 +181,8 @@
   }
   function openPlayer(items, i) {
     pList = items; pIdx = i;
+    pReturn = document.activeElement;
+    gsap.killTweensOf(player); // a close that is still fading out would hide the video that is opening now
     player.hidden = false;
     player.scrollTop = 0;
     if (lenis) lenis.stop();
@@ -196,11 +198,55 @@
     gsap.to(player, { opacity: 0, duration: 0.25, onComplete: () => { player.hidden = true; $("#p-media").replaceChildren(); heroVideos(); railVideo(); } });
     document.body.style.overflow = "";
     if (lenis) lenis.start();
+    // Put the keyboard back where it was before the video opened.
+    if (pReturn && pReturn !== document.body) pReturn.focus({ preventScroll: true });
+    pReturn = null;
   }
+  // While a video is open, Tab stays inside it.
+  player.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const stops = $$("button, a[href], video[controls]", player).filter((n) => !n.hidden && n.offsetParent);
+    const first = stops[0], last = stops[stops.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
   $("#p-x").addEventListener("click", closePlayer);
   $("#p-next").addEventListener("click", () => { tap(); pIdx = (pIdx + 1) % pList.length; player.scrollTop = 0; fillPlayer(); });
   player.addEventListener("click", (e) => { if (e.target === player) closePlayer(); });
   $("#bonus").addEventListener("click", () => { tap(880); openPlayer([BONUS], 0); });
+
+  /* ---------- sideways drag, tap and wheel, shared by the reel rail and the design ring ---------- */
+  function swipe(node, { start, move, tap: onTap, end, cancel, wheel }) {
+    let d = null;
+    node.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || !e.isPrimary) return; // a right-click or a second finger is not a drag
+      d = { id: e.pointerId, x: e.clientX, lastX: e.clientX, t: performance.now(), v: 0, moved: 0 };
+      node.classList.add("grab");
+      start();
+    });
+    addEventListener("pointermove", (e) => {
+      if (!d || e.pointerId !== d.id) return;
+      const now = performance.now(), dx = e.clientX - d.x;
+      d.moved = Math.max(d.moved, Math.abs(dx));
+      d.v = (e.clientX - d.lastX) / Math.max(1, now - d.t); d.lastX = e.clientX; d.t = now;
+      move(dx);
+    }, { passive: true });
+    const release = (e) => {
+      if (!d || e.pointerId !== d.id) return null;
+      const done = d; d = null; node.classList.remove("grab");
+      return done;
+    };
+    addEventListener("pointerup", (e) => { const done = release(e); if (done) done.moved < 7 ? onTap(e.target) : end(done.v); });
+    // The browser cancels the touch when the finger scrolls the page. That is never a tap.
+    addEventListener("pointercancel", (e) => { if (release(e)) cancel(); });
+    node.addEventListener("wheel", (e) => {
+      const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
+      if (Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY) || Math.abs(dx) < 1) return;
+      e.preventDefault(); e.stopPropagation();
+      wheel(dx);
+    }, { passive: false });
+    return { get active() { return d !== null; } };
+  }
 
   /* ---------- reel rail: convex arc, drag with inertia, the front card plays ---------- */
   const rail = $("#rail"), filtersBox = $("#filters"), rs = { pos: 0 };
@@ -257,7 +303,7 @@
     $$(".chip", filtersBox).forEach((c) => { const on = c.dataset.f === f; c.classList.toggle("on", on); c.setAttribute("aria-selected", on); });
     list = f === "sel" ? WORK.filter((w) => w.feat) : f === "all" ? WORK : WORK.filter((w) => w.tags.includes(f));
     cards = list.map((w, i) => {
-      const c = el("div", "card", `<img src="media/v${w.id}.jpg" alt="" draggable="false"><div class="c-top"><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="k label">${w.kind}</span></div><div class="c-bot"><b>${w.title}</b><span class="label">${w.who}</span></div>`);
+      const c = el("div", "card", `<img src="media/v${w.id}.jpg" alt="" loading="lazy" draggable="false"><div class="c-top"><span class="n">${String(i + 1).padStart(2, "0")}</span><span class="k label">${w.kind}</span></div><div class="c-bot"><b>${w.title}</b><span class="label">${w.who}</span></div>`);
       c.dataset.cur = "play";
       return c;
     });
@@ -269,42 +315,32 @@
     else { rs.pos = start + 2.4; railRender(); gsap.to(rs, { pos: start, duration: 1.3, ease: "expo.out", onUpdate: railRender }); gsap.fromTo(cards, { y: 60 }, { y: 0, duration: 1, ease: "expo.out", stagger: 0.04 }); }
   }
   {
-    let down = null;
-    rail.addEventListener("pointerdown", (e) => { down = { x: e.clientX, pos: rs.pos, moved: 0, t: performance.now(), lastX: e.clientX, v: 0 }; rail.classList.add("grab"); gsap.killTweensOf(rs); });
-    addEventListener("pointermove", (e) => {
-      if (!down) return;
-      const w = (cards[0]?.offsetWidth || 260) + 20, now = performance.now();
-      down.moved = Math.max(down.moved, Math.abs(e.clientX - down.x));
-      down.v = (e.clientX - down.lastX) / Math.max(1, now - down.t); down.lastX = e.clientX; down.t = now;
-      rs.pos = clamp(down.pos - (e.clientX - down.x) / w, -0.4, list.length - 0.6);
-      railRender();
-    }, { passive: true });
-    const up = (e) => {
-      if (!down) return;
-      const d = down; down = null; rail.classList.remove("grab");
-      if (d.moved < 7) {
-        const i = cards.indexOf(e.target.closest?.(".card"));
+    const cardW = () => cards[0]?.offsetWidth || 260;
+    const settle = () => railTo(Math.round(rs.pos));
+    let from = 0, wheelT = 0;
+    swipe(rail, {
+      start() { from = rs.pos; gsap.killTweensOf(rs); },
+      move(dx) { rs.pos = clamp(from - dx / (cardW() + 20), -0.4, list.length - 0.6); railRender(); },
+      tap(target) {
+        const i = cards.indexOf(target.closest?.(".card"));
         if (i === railActive) { tap(440); openPlayer(list.map(asItem), i); }
         else if (i >= 0) { tap(); railTo(i); }
-        else railTo(Math.round(rs.pos));
-        return;
-      }
-      railTo(Math.round(rs.pos - d.v * 1.1));
-    };
-    addEventListener("pointerup", up); addEventListener("pointercancel", up);
-    let wheelT = 0;
-    rail.addEventListener("wheel", (e) => {
-      const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
-      if (Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY) || Math.abs(dx) < 1) return;
-      e.preventDefault(); e.stopPropagation();
-      gsap.killTweensOf(rs);
-      rs.pos = clamp(rs.pos + dx / ((cards[0]?.offsetWidth || 260) * 1.25), -0.3, list.length - 0.7);
-      railRender();
-      clearTimeout(wheelT); wheelT = setTimeout(() => railTo(Math.round(rs.pos), 0.6), 130);
-    }, { passive: false });
+        else settle();
+      },
+      end(v) { railTo(Math.round(rs.pos - v * 1.1)); },
+      cancel: settle,
+      wheel(dx) {
+        gsap.killTweensOf(rs);
+        rs.pos = clamp(rs.pos + dx / (cardW() * 1.25), -0.3, list.length - 0.7);
+        railRender();
+        clearTimeout(wheelT); wheelT = setTimeout(() => railTo(Math.round(rs.pos), 0.6), 130);
+      },
+    });
     $("#rail-prev").addEventListener("click", () => { tap(); railTo(railActive - 1); });
     $("#rail-next").addEventListener("click", () => { tap(); railTo(railActive + 1); });
-    rail.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") railTo(railActive - 1); if (e.key === "ArrowRight") railTo(railActive + 1); if (e.key === "Enter") openPlayer(list.map(asItem), railActive); });
+    rail.addEventListener("keydown", (e) => { if (e.key === "ArrowLeft") railTo(railActive - 1); if (e.key === "ArrowRight") railTo(railActive + 1); 
+      // Without preventDefault the same key press also "clicks" the close button that just took focus.
+      if (e.key === "Enter") { e.preventDefault(); openPlayer(list.map(asItem), railActive); } });
     ScrollTrigger.create({ trigger: rail, start: "top 80%", end: "bottom 20%", onToggle: (st) => { railVisible = st.isActive; railVideo(); } });
     addEventListener("resize", railRender);
   }
@@ -314,7 +350,7 @@
     const ring = $("#ring"), spin = $("#spin"), N = RING.length, slots = [];
     RING.forEach((it, k) => {
       const c = el("div", "rc"), im = el("img");
-      im.src = it.src; im.alt = ""; im.draggable = false; c.append(im);
+      im.loading = "lazy"; im.src = it.src; im.alt = ""; im.draggable = false; c.append(im);
       c.dataset.k = k;
       spin.append(c);
       slots.push({ c, k, tier: 0, base: (360 / N) * k });
@@ -337,7 +373,7 @@
       const now = performance.now(), dt = Math.min(0.05, (now - last) / 1000); last = now;
       if (!visible) return;
       vel += (BASE - vel) * Math.min(1, dt * 1.6);
-      if (!drag) angle += vel * dt;
+      if (!drag.active) angle += vel * dt;
       spin.style.transform = `rotateY(${angle}deg)`;
       let best = -1, bestCos = -2;
       slots.forEach((s) => {
@@ -347,32 +383,21 @@
       });
       if (best !== front) { front = best; title(best); }
     });
-    let drag = null;
-    ring.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, a: angle, moved: 0, lastX: e.clientX, t: performance.now(), v: 0 }; ring.classList.add("grab"); });
-    addEventListener("pointermove", (e) => {
-      if (!drag) return;
-      const now = performance.now();
-      drag.moved = Math.max(drag.moved, Math.abs(e.clientX - drag.x));
-      drag.v = ((e.clientX - drag.lastX) / Math.max(1, now - drag.t)) * 1000 * 0.32; drag.lastX = e.clientX; drag.t = now;
-      angle = drag.a + (e.clientX - drag.x) * 0.32;
-    }, { passive: true });
-    const up = (e) => {
-      if (!drag) return;
-      const d = drag; drag = null; ring.classList.remove("grab");
-      if (d.moved < 7) {
-        const c = e.target.closest?.(".rc");
-        if (c) { tap(440); openPlayer(RING.map((x) => ({ ...x, who: "", points: [], tags: [] })), Number(c.dataset.k)); }
-        return;
-      }
-      vel = clamp(d.v, -260, 260);
-    };
-    addEventListener("pointerup", up); addEventListener("pointercancel", up);
-    ring.addEventListener("wheel", (e) => {
-      const dx = e.shiftKey && !e.deltaX ? e.deltaY : e.deltaX;
-      if (Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY) || Math.abs(dx) < 1) return;
-      e.preventDefault(); e.stopPropagation();
-      angle -= dx * 0.22; vel = clamp(-dx * 3, -200, 200);
-    }, { passive: false });
+    const openRing = (k) => { tap(440); openPlayer(RING.map((x) => ({ ...x, who: "", points: [], tags: [] })), k); };
+    ring.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowLeft") vel = 150;
+      if (e.key === "ArrowRight") vel = -150;
+      if (e.key === "Enter" && front >= 0) { e.preventDefault(); openRing(front); }
+    });
+    let from = 0;
+    const drag = swipe(ring, {
+      start() { from = angle; },
+      move(dx) { angle = from + dx * 0.32; },
+      tap(target) { const c = target.closest?.(".rc"); if (c) openRing(Number(c.dataset.k)); },
+      end(v) { vel = clamp(v * 1000 * 0.32, -260, 260); },
+      cancel() {}, // the ring simply keeps turning
+      wheel(dx) { angle -= dx * 0.22; vel = clamp(-dx * 3, -200, 200); },
+    });
     ScrollTrigger.create({ trigger: ring, start: "top bottom", end: "bottom top", onToggle: (st) => { visible = st.isActive; } });
     addEventListener("resize", layout);
     layout();
@@ -477,7 +502,7 @@
     gsap.fromTo(menu, { opacity: 0 }, { opacity: 1, duration: 0.3 });
     gsap.fromTo($$("a", menu), { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.6, ease: "power3.out", stagger: 0.05 });
   });
-  addEventListener("keydown", (e) => { if (e.key === "Escape") { closePlayer(); closeMenu(); look.hidden = true; } });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { closePlayer(); closeMenu(); look.hidden = true; lookBtn.setAttribute("aria-expanded", "false"); } });
 
   /* ---------- cursor + magnetic buttons ---------- */
   if (fine && !reduce) {
